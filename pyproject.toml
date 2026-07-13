@@ -1,0 +1,16 @@
+[project]
+name = "geovis-core"
+version = "0.1.0"
+description = "GeoVis 共用核心：大模型引擎调用与检索层测量"
+requires-python = ">=3.10"
+dependencies = [
+    "google-genai",
+    "requests",
+]
+
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["geovis_core*"]

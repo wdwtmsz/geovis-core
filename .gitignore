@@ -1,0 +1,25 @@
+# API keys
+.env
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Build artifacts
+*.egg-info/
+
+# Claude
+.claude/
+
+# Output files
+*.txt
+!requirements*.txt
