@@ -14,6 +14,7 @@ class ScanResult:
     """
 
     engine: str  # "gemini" / "perplexity" / "chatgpt" / "claude"
+    engine_model: str
     query: str
     search_verified: bool  # 这次到底搜没搜，判断不出就在适配器里 raise，不要猜
     client_mentioned: bool  # 域名 AND 品牌名，任一命中即算提及，不能只认域名

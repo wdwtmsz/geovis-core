@@ -49,4 +49,5 @@ def call(query: str, force_search: bool = False) -> dict:
         "sources": sources,
         "raw_answer": data["choices"][0]["message"]["content"],
         "cost": 0.005,  # 占位值，拿到实际账单后回填准确数字
+        "engine_model": MODEL,
     }

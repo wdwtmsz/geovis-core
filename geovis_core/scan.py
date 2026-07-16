@@ -19,9 +19,14 @@ _ADAPTERS = {
     "grok": grok,
 }
 
-# 出现这些字样的报错，判定为"临时性"，值得重试——高负载、限流、超时都属于
-# 过一会儿再试大概率能成的情况，不是代码或参数写错了。
-_RETRYABLE_SIGNALS = ("503", "UNAVAILABLE", "429", "rate limit", "timeout", "Timeout")
+# 出现这些字样的报错，判定为"临时性"，值得重试——高负载、限流、超时、
+# 以及代理/VPN 链路不稳定导致的连接中断，都属于过一会儿再试大概率能成的
+# 情况，不是代码或参数写错了。
+_RETRYABLE_SIGNALS = (
+    "503", "504", "UNAVAILABLE", "429", "rate limit", "timeout", "Timeout",
+    "disconnected", "Disconnected", "EOF", "Connection", "connection",
+    "SSL", "Reset", "reset",
+)
 
 
 def _is_retryable(error: Exception) -> bool:
@@ -70,6 +75,7 @@ def scan_one(
 
     return ScanResult(
         engine=engine,
+        engine_model=raw.get("engine_model", "unknown"),
         query=query,
         search_verified=raw["search_verified"],
         client_mentioned=client_mentioned,

@@ -82,4 +82,5 @@ def call(query: str, force_search: bool = False) -> dict:
         "sources": sources,
         "raw_answer": raw_answer,
         "cost": cost,
+        "engine_model": MODEL,
     }
