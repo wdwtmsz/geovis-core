@@ -44,10 +44,32 @@ def call(query: str, force_search: bool = False) -> dict:
             if url:
                 sources.append(url)
 
+    # Prefer provider-reported USD cost; never hardcode a placeholder.
+    usage = data.get("usage") or {}
+    raw_cost = usage.get("cost", 0)
+    if isinstance(raw_cost, dict):
+        cost = float(raw_cost.get("total_cost") or raw_cost.get("cost") or 0.0)
+    else:
+        try:
+            cost = float(raw_cost or 0.0)
+        except (TypeError, ValueError):
+            cost = 0.0
+    # Some Perplexity responses omit usage.cost — fall back to token estimate.
+    if cost <= 0:
+        try:
+            pt = int(usage.get("prompt_tokens") or 0)
+            ct = int(usage.get("completion_tokens") or 0)
+            # Rough Sonar-class rates (USD / 1M tokens); override via env if needed.
+            in_rate = float(os.environ.get("PERPLEXITY_USD_PER_M_INPUT", "1.0"))
+            out_rate = float(os.environ.get("PERPLEXITY_USD_PER_M_OUTPUT", "1.0"))
+            cost = (pt / 1_000_000.0) * in_rate + (ct / 1_000_000.0) * out_rate
+        except (TypeError, ValueError):
+            cost = 0.0
+
     return {
         "search_verified": search_verified,
         "sources": sources,
         "raw_answer": data["choices"][0]["message"]["content"],
-        "cost": 0.005,  # 占位值，拿到实际账单后回填准确数字
+        "cost": max(0.0, cost),
         "engine_model": MODEL,
     }
