@@ -1,15 +1,14 @@
-"""Company research + buyer query generation (shared by GEO free_snapshot and geovis-app).
+"""Company background research (Research foundation brief).
 
-Logic aligned with GEO free_snapshot.step2 (no CLI pause, no clients/ paths).
-Returns plain dicts for any consumer (SaaS DB, CLI files, etc.).
+Shared by GEO free_snapshot and geovis-app.
 
-Research is NOT a user-engine simulation — cheap web models (e.g. Perplexity Sonar)
-are preferred for the web-summary step.
-
-Iron rules:
-  - No domain-template _fallback.
-  - Structure: Gemini 直连 → OpenRouter Gemini → OpenRouter 可联网其它模型 → raise.
-  - Web: Perplexity(便宜联网) → Gemini 直连搜索 → OpenRouter Gemini+web → OR 其它联网 → raise.
+Product rules:
+  - Output a company-perspective profile ONLY (no buyer query list).
+  - Keywords generate buyer scenarios/queries later from desired_scenarios + external_text.
+  - English text only.
+  - Collect: external web search + official site scrape (Scrapling).
+  - Structure with offline LLM (search DISABLED — no double-fetch cost).
+  - No domain-template fake profiles.
 """
 
 from __future__ import annotations
@@ -18,12 +17,19 @@ import json
 import os
 import re
 from typing import Any
+from urllib.parse import urljoin, urlparse
 
 import requests
 
-# Gemini 2.5 shuts down 2026-10-16 → default to 3.5 family
 GEMINI_FLASH = os.environ.get("GEMINI_FLASH", "gemini-3.5-flash")
 GEMINI_PRO = os.environ.get("GEMINI_PRO", "gemini-3.5-flash")
+
+_FIELD_KEYS = (
+    "one_liner",
+    "differentiators",
+    "desired_scenarios",
+    "competitors_draft",
+)
 
 
 def _clean_json_text(raw: str) -> str:
@@ -37,7 +43,6 @@ def _clean_json_text(raw: str) -> str:
 
 
 def _gemini_usage_usd(usage: dict | None) -> float:
-    """Estimate USD from Gemini usageMetadata (native API has no dollar field)."""
     if not usage:
         return 0.0
     try:
@@ -51,15 +56,6 @@ def _gemini_usage_usd(usage: dict | None) -> float:
         return 0.0
 
 
-def _web_research_prompt(name: str, domain: str) -> str:
-    return (
-        f"Search the web and give a detailed structured summary about: "
-        f"{name} ({domain}) — what they sell, their main product lines, "
-        f"who their target customers are, company background and scale, "
-        f"and who their main competitors are. Write in English, be specific."
-    )
-
-
 def _or_gemini_model() -> str:
     return (
         os.environ.get("OPENROUTER_RESEARCH_MODEL")
@@ -68,14 +64,10 @@ def _or_gemini_model() -> str:
     ).strip()
 
 
-def _or_online_other_models() -> list[str]:
-    """OpenRouter models that can web-search (native or via web plugin).
-
-    Prefer built-in search families: Perplexity Sonar, then OpenAI/Anthropic with web plugin.
-    """
+def _or_offline_other_models() -> list[str]:
+    """Non-Gemini models for structure only (search OFF)."""
     extras = [
-        os.environ.get("OPENROUTER_RESEARCH_ONLINE_MODEL", "perplexity/sonar"),
-        "perplexity/sonar",
+        os.environ.get("OPENROUTER_MODEL", "openai/gpt-4o-mini"),
         "openai/gpt-4o-mini",
         "anthropic/claude-3.5-haiku",
         "openai/gpt-4o",
@@ -115,11 +107,40 @@ def _perplexity_cost(data: dict[str, Any]) -> float:
         return 0.0
 
 
-# ── Web summary channels ──────────────────────────────────────
+def _field(
+    value: Any,
+    *,
+    source: str,
+    confidence: str,
+    user_edited: bool = False,
+) -> dict[str, Any]:
+    return {
+        "value": value,
+        "source": source,
+        "confidence": confidence,
+        "user_edited": user_edited,
+    }
 
 
-def _fetch_web_summary_perplexity(name: str, domain: str) -> tuple[str, str, float]:
-    """① Cheap native-search model — Research is not engine simulation."""
+# ── External search (public / buyer view) ─────────────────────
+
+
+def _external_prompt(name: str, domain: str) -> str:
+    return (
+        f"Research the company {name} (website {domain}) from a public buyer's perspective. "
+        f"Cover: what they sell, who buys from them, how buyers choose in this category, "
+        f"well-known alternatives/competitors buyers compare, and any clear differentiators. "
+        f"Write in English, be specific, avoid marketing fluff.\n\n"
+        f"IMPORTANT — real user language (downstream Keywords will consume this text):\n"
+        f"If search results include authentic user descriptions from forums or review sites "
+        f"(Reddit, Trustpilot, G2, app-store reviews, product Q&A, comment threads), "
+        f"preserve those concrete situations and phrasings rather than only giving "
+        f"analyst-style summaries. Avoid empty lines such as 'consumers care about quality "
+        f"and value' unless you attach a specific situation that makes that concern concrete."
+    )
+
+
+def _fetch_external_perplexity(name: str, domain: str) -> tuple[str, str, float]:
     api_key = os.environ.get("PERPLEXITY_API_KEY", "").strip()
     if not api_key:
         return "", "no_perplexity_key", 0.0
@@ -133,7 +154,7 @@ def _fetch_web_summary_perplexity(name: str, domain: str) -> tuple[str, str, flo
             },
             json={
                 "model": model,
-                "messages": [{"role": "user", "content": _web_research_prompt(name, domain)}],
+                "messages": [{"role": "user", "content": _external_prompt(name, domain)}],
             },
             timeout=90,
         )
@@ -148,8 +169,7 @@ def _fetch_web_summary_perplexity(name: str, domain: str) -> tuple[str, str, flo
         return "", f"perplexity_err:{type(e).__name__}", 0.0
 
 
-def _fetch_web_summary_google(name: str, domain: str) -> tuple[str, str, float]:
-    """② Google native Gemini + google_search tool."""
+def _fetch_external_gemini(name: str, domain: str) -> tuple[str, str, float]:
     api_key = os.environ.get("GOOGLE_API_KEY", "").strip()
     if not api_key:
         return "", "no_google_key", 0.0
@@ -161,9 +181,9 @@ def _fetch_web_summary_google(name: str, domain: str) -> tuple[str, str, float]:
         r = requests.post(
             url,
             json={
-                "contents": [{"parts": [{"text": _web_research_prompt(name, domain)}]}],
+                "contents": [{"parts": [{"text": _external_prompt(name, domain)}]}],
                 "tools": [{"google_search": {}}],
-                "generationConfig": {"maxOutputTokens": 1200},
+                "generationConfig": {"maxOutputTokens": 1600},
             },
             timeout=90,
         )
@@ -172,7 +192,7 @@ def _fetch_web_summary_google(name: str, domain: str) -> tuple[str, str, float]:
         data = r.json()
         parts = data["candidates"][0]["content"]["parts"]
         text = "".join(p.get("text", "") for p in parts)
-        if not (text or "").strip():
+        if not text.strip():
             return "", "gemini_empty", 0.0
         return text, "gemini_search", _gemini_usage_usd(data.get("usageMetadata") or {})
     except Exception as e:
@@ -185,12 +205,8 @@ def _openrouter_chat(
     prompt: str,
     with_web: bool,
     temperature: float = 0.3,
-    max_tokens: int = 1600,
+    max_tokens: int = 2000,
 ) -> tuple[str, float, str, str]:
-    """
-    Returns (content, cost, used_model, error).
-    error empty on success.
-    """
     api_key = os.environ.get("OPENROUTER_API_KEY") or os.environ.get("OPENAI_API_KEY")
     if not api_key:
         return "", 0.0, "", "no_openrouter_key"
@@ -206,9 +222,7 @@ def _openrouter_chat(
     if len(models) > 1:
         body["models"] = models[1:]
     if with_web:
-        # native for Google/OpenAI/Anthropic/Perplexity; Exa for others
         body["plugins"] = [{"id": "web", "max_results": 5}]
-
     try:
         res = requests.post(
             f"{base.rstrip('/')}/chat/completions",
@@ -233,129 +247,824 @@ def _openrouter_chat(
         return "", 0.0, "", f"openrouter_err:{type(e).__name__}"
 
 
-def _fetch_web_summary_openrouter_gemini(name: str, domain: str) -> tuple[str, str, float]:
-    """③ OpenRouter Gemini + web plugin (native Google search when available)."""
+def _fetch_external_openrouter(name: str, domain: str) -> tuple[str, str, float]:
     content, cost, used, err = _openrouter_chat(
-        models=[_or_gemini_model()],
-        prompt=_web_research_prompt(name, domain),
+        models=[_or_gemini_model(), "perplexity/sonar", "openai/gpt-4o-mini"],
+        prompt=_external_prompt(name, domain),
         with_web=True,
     )
     if err:
         return "", err, 0.0
-    return content, f"openrouter_gemini_web:{used}", cost
+    return content, f"openrouter_web:{used}", cost
 
 
-def _fetch_web_summary_openrouter_online(name: str, domain: str) -> tuple[str, str, float]:
-    """④ OpenRouter other models that can search (Sonar first, then plugin web)."""
-    content, cost, used, err = _openrouter_chat(
-        models=_or_online_other_models(),
-        prompt=_web_research_prompt(name, domain),
-        with_web=True,
-    )
-    if err:
-        return "", err, 0.0
-    return content, f"openrouter_online:{used}", cost
-
-
-def _fetch_web_summary(name: str, domain: str) -> tuple[str, str, float]:
-    """
-    Web research channel order (not engine simulation):
-      ① Perplexity Sonar (cheap + search)
-      ② Gemini 直连 + google_search
-      ③ OpenRouter Gemini + web
-      ④ OpenRouter 其它可联网模型
-    Raises if all channels fail.
-    """
+def fetch_external_summary(name: str, domain: str) -> tuple[str, str, float]:
+    """Public/buyer view. Prefer cheap Perplexity, then Gemini search, then OR web."""
     errors: list[str] = []
     for label, fn in (
-        ("perplexity", _fetch_web_summary_perplexity),
-        ("gemini_direct", _fetch_web_summary_google),
-        ("openrouter_gemini", _fetch_web_summary_openrouter_gemini),
-        ("openrouter_online", _fetch_web_summary_openrouter_online),
+        ("perplexity", _fetch_external_perplexity),
+        ("gemini", _fetch_external_gemini),
+        ("openrouter", _fetch_external_openrouter),
     ):
         text, src, cost = fn(name, domain)
         if (text or "").strip():
             return text, src, cost
         errors.append(f"{label}:{src}")
-    raise RuntimeError(
-        "Research web summary failed on all channels: " + "; ".join(errors)
+    raise RuntimeError("Research external summary failed: " + "; ".join(errors))
+
+
+def suggest_official_domains(name: str, limit: int = 3) -> list[dict[str, str]]:
+    """
+    Lightweight official-website candidates for company-name disambiguation.
+    Returns list of {title, url, domain, snippet}.
+    """
+    name = (name or "").strip()
+    if not name:
+        return []
+    limit = max(1, min(int(limit or 3), 5))
+    prompt = (
+        f'What is the official website for the company "{name}"? '
+        f"List up to {limit} candidate official sites if the name is ambiguous. "
+        f'Return ONLY a JSON array: [{{"title":"...","url":"https://...","snippet":"one line"}}] '
+        f"Prefer the primary corporate/brand homepage."
+    )
+    api_key = os.environ.get("PERPLEXITY_API_KEY", "").strip()
+    content = ""
+    if api_key:
+        try:
+            r = requests.post(
+                "https://api.perplexity.ai/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                },
+                json={
+                    "model": os.environ.get("RESEARCH_PERPLEXITY_MODEL", "sonar"),
+                    "messages": [{"role": "user", "content": prompt}],
+                },
+                timeout=45,
+            )
+            if r.status_code < 400:
+                content = (
+                    (r.json().get("choices") or [{}])[0]
+                    .get("message", {})
+                    .get("content")
+                    or ""
+                )
+        except Exception:
+            content = ""
+    if not content:
+        content, _, _, err = _openrouter_chat(
+            models=["perplexity/sonar", "openai/gpt-4o-mini"],
+            prompt=prompt,
+            with_web=True,
+            temperature=0.1,
+            max_tokens=800,
+        )
+        if err:
+            return []
+    return _parse_domain_suggestions(content, limit)
+
+
+def _parse_domain_suggestions(content: str, limit: int) -> list[dict[str, str]]:
+    try:
+        data = json.loads(_clean_json_text(content))
+    except (json.JSONDecodeError, TypeError, ValueError):
+        urls = re.findall(r"https?://[^\s\"'<>]+", content or "")
+        out = []
+        for u in urls[:limit]:
+            host = urlparse(u).netloc.lower().removeprefix("www.")
+            if host:
+                out.append(
+                    {
+                        "title": host,
+                        "url": u.rstrip(".,)"),
+                        "domain": host,
+                        "snippet": "",
+                    }
+                )
+        return out
+    if not isinstance(data, list):
+        return []
+    out: list[dict[str, str]] = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get("url") or "").strip()
+        if not url.startswith("http"):
+            continue
+        host = urlparse(url).netloc.lower()
+        if host.startswith("www."):
+            host = host[4:]
+        if not host or "." not in host:
+            continue
+        out.append(
+            {
+                "title": str(item.get("title") or host)[:200],
+                "url": url.split("?")[0][:500],
+                "domain": host,
+                "snippet": str(item.get("snippet") or "")[:300],
+            }
+        )
+        if len(out) >= limit:
+            break
+    return out
+
+
+# ── Official site scrape (Scrapling) ──────────────────────────
+
+
+def _page_plain_text(page: Any) -> str:
+    """Best-effort text extraction from a Scrapling response/selector."""
+    for attr in ("get_all_text", "get_text"):
+        fn = getattr(page, attr, None)
+        if callable(fn):
+            try:
+                t = fn()
+                if t and str(t).strip():
+                    return str(t).strip()
+            except Exception:
+                pass
+    try:
+        texts = page.css("body *::text").getall()
+        if texts:
+            return re.sub(r"\s+", " ", " ".join(texts)).strip()
+    except Exception:
+        pass
+    try:
+        t = page.css("body::text").get()
+        if t:
+            return str(t).strip()
+    except Exception:
+        pass
+    html = getattr(page, "html_content", None) or getattr(page, "body", None) or ""
+    if html:
+        cleaned = re.sub(r"(?is)<script[^>]*>.*?</script>", " ", str(html))
+        cleaned = re.sub(r"(?is)<style[^>]*>.*?</style>", " ", cleaned)
+        cleaned = re.sub(r"(?s)<[^>]+>", " ", cleaned)
+        return re.sub(r"\s+", " ", cleaned).strip()
+    return ""
+
+
+def _path_is_ascii(path: str) -> bool:
+    try:
+        path.encode("ascii")
+        return True
+    except UnicodeEncodeError:
+        return False
+
+
+def _ascii_cert_dir() -> str | None:
+    """
+    Directory for CA bundle that curl_cffi can open on Windows.
+
+    tempfile.gettempdir() often lives under a non-ASCII user profile
+    (e.g. C:\\Users\\中文名\\AppData\\Local\\Temp) and still triggers SSL error 77.
+    Prefer GEOVIS_CERT_DIR, then well-known ASCII system temps.
+    """
+    import tempfile
+
+    candidates: list[str] = []
+    env_dir = (os.environ.get("GEOVIS_CERT_DIR") or "").strip()
+    if env_dir:
+        candidates.append(env_dir)
+    if os.name == "nt":
+        candidates.extend(
+            [
+                r"C:\geovis_certs",
+                os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "Temp", "geovis_certs"),
+                os.path.join(r"C:\Windows\Temp", "geovis_certs"),
+            ]
+        )
+    else:
+        candidates.extend(["/tmp/geovis_certs", "/var/tmp/geovis_certs"])
+    # Last resort: only if the process temp is pure ASCII
+    t = tempfile.gettempdir()
+    if _path_is_ascii(t):
+        candidates.append(os.path.join(t, "geovis_certs"))
+
+    for d in candidates:
+        if not d or not _path_is_ascii(d):
+            continue
+        try:
+            os.makedirs(d, exist_ok=True)
+            probe = os.path.join(d, ".write_probe")
+            with open(probe, "w", encoding="ascii") as f:
+                f.write("ok")
+            os.remove(probe)
+            return d
+        except OSError:
+            continue
+    return None
+
+
+def _ensure_ssl_env() -> None:
+    """curl_cffi / Scrapling need a CA bundle on an ASCII-only path (Windows)."""
+    try:
+        import shutil
+
+        import certifi
+
+        ca = certifi.where()
+        if not ca or not os.path.exists(ca):
+            return
+
+        # Always prefer a known-good ASCII path: even when certifi path is ASCII,
+        # some envs still break; copying is cheap and stable for Scrapling.
+        safe_dir = _ascii_cert_dir()
+        if safe_dir:
+            safe = os.path.join(safe_dir, "cacert.pem")
+            try:
+                if (
+                    not os.path.exists(safe)
+                    or os.path.getsize(safe) != os.path.getsize(ca)
+                ):
+                    shutil.copy2(ca, safe)
+            except OSError:
+                safe = ca if _path_is_ascii(ca) else ca
+        else:
+            # Fall back to certifi path only if it is ASCII
+            safe = ca if _path_is_ascii(ca) else ca
+
+        if _path_is_ascii(safe) and os.path.exists(safe):
+            os.environ["SSL_CERT_FILE"] = safe
+            os.environ["CURL_CA_BUNDLE"] = safe
+            os.environ["REQUESTS_CA_BUNDLE"] = safe
+            os.environ["SSL_CERT_DIR"] = os.path.dirname(safe)
+    except Exception:
+        pass
+
+
+def _scrapling_fetch_url(url: str) -> tuple[str, str]:
+    """
+    Returns (text, channel_label).
+
+    Default: Scrapling HTTP Fetcher (TLS impersonation) — fast crawler path.
+    Optional browser render if RESEARCH_USE_BROWSER=1 (slower; needs Playwright).
+    """
+    _ensure_ssl_env()
+    errors: list[str] = []
+    use_browser = os.environ.get("RESEARCH_USE_BROWSER", "0").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    )
+
+    # 1) HTTP with browser TLS impersonation (main crawler path)
+    try:
+        from scrapling.fetchers import Fetcher
+
+        page = Fetcher.get(url, timeout=20)
+        status = getattr(page, "status", 200) or 200
+        text = _page_plain_text(page)
+        if status < 400 and len(text) > 150:
+            return text, "scrapling_fetcher"
+        errors.append(f"fetcher:status={status},len={len(text)}")
+    except Exception as e:
+        errors.append(f"fetcher:{type(e).__name__}")
+
+    if not use_browser:
+        return "", "scrapling_fail:" + "|".join(errors[:3])
+
+    # 2) Full browser render (opt-in — JS-heavy brand sites)
+    try:
+        from scrapling.fetchers import DynamicFetcher
+
+        page = DynamicFetcher.fetch(
+            url,
+            headless=True,
+            network_idle=True,
+            timeout=20000,
+        )
+        text = _page_plain_text(page)
+        if len(text) > 150:
+            return text, "scrapling_dynamic"
+        errors.append(f"dynamic:len={len(text)}")
+    except Exception as e:
+        errors.append(f"dynamic:{type(e).__name__}")
+
+    return "", "scrapling_fail:" + "|".join(errors[:4])
+
+
+def _extract_main_text(html: str) -> str:
+    """Prefer trafilatura main-content extraction; fall back to naive strip."""
+    if not html:
+        return ""
+    try:
+        import trafilatura
+
+        extracted = trafilatura.extract(
+            html,
+            include_comments=False,
+            include_tables=True,
+            favor_recall=True,
+        )
+        if extracted and len(extracted.strip()) > 80:
+            return extracted.strip()
+    except Exception:
+        pass
+    cleaned = re.sub(r"(?is)<script[^>]*>.*?</script>", " ", html)
+    cleaned = re.sub(r"(?is)<style[^>]*>.*?</style>", " ", cleaned)
+    cleaned = re.sub(r"(?is)<nav[^>]*>.*?</nav>", " ", cleaned)
+    cleaned = re.sub(r"(?is)<footer[^>]*>.*?</footer>", " ", cleaned)
+    cleaned = re.sub(r"(?s)<[^>]+>", " ", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+def _httpx_fallback_fetch(url: str) -> tuple[str, str]:
+    try:
+        import httpx
+
+        with httpx.Client(timeout=25.0, follow_redirects=True) as client:
+            r = client.get(
+                url,
+                headers={
+                    "User-Agent": (
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) "
+                        "Chrome/122.0.0.0 Safari/537.36"
+                    )
+                },
+            )
+            if r.status_code >= 400:
+                return "", f"httpx_http_{r.status_code}"
+            text = _extract_main_text(r.text)
+            return text[:12000], "httpx+trafilatura" if text else "httpx_empty"
+    except Exception as e:
+        return "", f"httpx_err:{type(e).__name__}"
+
+
+def _crawl4ai_fetch_url(url: str) -> tuple[str, str]:
+    """
+    Crawl4AI (https://github.com/unclecode/crawl4ai) — LLM-ready markdown via browser.
+    Requires: pip install crawl4ai && playwright install chromium
+    """
+    try:
+        import asyncio
+
+        from crawl4ai import AsyncWebCrawler
+    except ImportError:
+        return "", "crawl4ai_not_installed"
+
+    async def _run() -> tuple[str, str]:
+        try:
+            async with AsyncWebCrawler(verbose=False) as crawler:
+                result = await crawler.arun(url=url)
+            # result may be a list or single object depending on version
+            res = result[0] if isinstance(result, (list, tuple)) and result else result
+            md = (
+                getattr(res, "markdown", None)
+                or getattr(res, "fit_markdown", None)
+                or ""
+            )
+            if hasattr(md, "raw_markdown"):
+                md = md.raw_markdown or str(md)
+            text = str(md or "").strip()
+            if len(text) < 80:
+                html = getattr(res, "cleaned_html", None) or getattr(res, "html", None) or ""
+                text = _extract_main_text(str(html))
+            if len(text) > 80:
+                return text[:12000], "crawl4ai"
+            return text or "", "crawl4ai_thin"
+        except Exception as e:
+            return "", f"crawl4ai_err:{type(e).__name__}"
+
+    try:
+        return asyncio.run(_run())
+    except RuntimeError:
+        # nested event loop
+        try:
+            loop = asyncio.new_event_loop()
+            try:
+                return loop.run_until_complete(_run())
+            finally:
+                loop.close()
+        except Exception as e:
+            return "", f"crawl4ai_loop:{type(e).__name__}"
+    except Exception as e:
+        return "", f"crawl4ai_err:{type(e).__name__}"
+
+
+def _playwright_fetch_url(url: str) -> tuple[str, str]:
+    """Direct Playwright Chromium render (Microsoft playwright-python)."""
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        return "", "playwright_not_installed"
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                page = browser.new_page(
+                    user_agent=(
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) "
+                        "Chrome/122.0.0.0 Safari/537.36"
+                    )
+                )
+                page.goto(url, wait_until="domcontentloaded", timeout=25000)
+                page.wait_for_timeout(1500)
+                html = page.content()
+            finally:
+                browser.close()
+        text = _extract_main_text(html)
+        if len(text) > 80:
+            return text[:12000], "playwright"
+        return text or "", "playwright_thin"
+    except Exception as e:
+        return "", f"playwright_err:{type(e).__name__}"
+
+
+def _fetch_url_best_effort(url: str) -> tuple[str, str]:
+    """
+    Multi-engine fetch for one URL (strongest practical stack for brand sites).
+
+    Order (stop early when good enough):
+      1) Scrapling Fetcher (TLS impersonation)
+      2) Crawl4AI browser markdown (if installed)
+      3) Playwright Chromium (if installed)
+      4) httpx + trafilatura
+    """
+    candidates: list[tuple[str, str]] = []
+    good_enough = 800  # chars — enough company copy for research
+
+    use_scrapling = os.environ.get("RESEARCH_USE_SCRAPLING", "1").strip().lower() not in (
+        "0",
+        "false",
+        "no",
+    )
+    if use_scrapling:
+        t, lab = _scrapling_fetch_url(url)
+        candidates.append((t, lab))
+        if t and len(t) >= good_enough:
+            return t, lab
+
+    t, lab = _crawl4ai_fetch_url(url)
+    candidates.append((t, lab))
+    if t and len(t) >= good_enough:
+        return t, lab
+
+    best = max(candidates, key=lambda x: len(x[0] or ""), default=("", ""))
+    if len(best[0] or "") < 400:
+        t, lab = _playwright_fetch_url(url)
+        candidates.append((t, lab))
+        if t and len(t) >= good_enough:
+            return t, lab
+
+    t, lab = _httpx_fallback_fetch(url)
+    candidates.append((t, lab))
+
+    usable = [(t, lab) for t, lab in candidates if t and len(t) > 80]
+    if not usable:
+        fail = "|".join(lab for _, lab in candidates if lab)[:200]
+        return "", f"all_fail:{fail}"
+    return max(usable, key=lambda x: len(x[0]))
+
+
+def _resolve_site_bases(domain: str) -> list[str]:
+    """
+    Return candidate site roots, preferring the live host (www vs apex).
+
+    Many brands (e.g. petsmart.com) only serve content on www and close apex TLS.
+    """
+    domain = (domain or "").strip().lower().removeprefix("https://").removeprefix("http://")
+    domain = domain.split("/")[0]
+    if not domain:
+        return []
+    if domain.startswith("www."):
+        apex = domain[4:]
+        candidates = [f"https://{domain}", f"https://{apex}"]
+    else:
+        candidates = [f"https://www.{domain}", f"https://{domain}"]
+
+    # Prefer host that actually responds
+    ordered: list[str] = []
+    try:
+        import httpx
+
+        with httpx.Client(timeout=12.0, follow_redirects=True) as client:
+            for base in candidates:
+                try:
+                    r = client.get(
+                        base + "/",
+                        headers={
+                            "User-Agent": (
+                                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                                "Chrome/122.0.0.0 Safari/537.36"
+                            )
+                        },
+                    )
+                    if r.status_code < 500:
+                        final = str(r.url)
+                        # normalize to origin
+                        parsed = urlparse(final)
+                        origin = f"{parsed.scheme}://{parsed.netloc}"
+                        if origin not in ordered:
+                            ordered.append(origin)
+                except Exception:
+                    continue
+    except Exception:
+        pass
+    for c in candidates:
+        if c not in ordered:
+            ordered.append(c)
+    return ordered
+
+
+def fetch_official_site(domain: str) -> tuple[str, str, list[str]]:
+    """
+    Scrape official site (limited paths). Returns (text, source_label, urls_tried).
+
+    Uses multi-engine stack: Scrapling → Crawl4AI → Playwright → httpx/trafilatura.
+    Tries www and apex hosts (critical for sites that block bare domains).
+    """
+    bases = _resolve_site_bases(domain)
+    if not bases:
+        return "", "no_domain", []
+
+    paths = ["", "/about", "/about-us", "/our-story", "/company", "/products"]
+    chunks: list[str] = []
+    labels: list[str] = []
+    urls_tried: list[str] = []
+    fail_labels: list[str] = []
+
+    for base in bases:
+        for path in paths:
+            url = urljoin(base + "/", path.lstrip("/")) if path else base + "/"
+            if url in urls_tried:
+                continue
+            urls_tried.append(url)
+            text, label = _fetch_url_best_effort(url)
+            if text and len(text) > 80:
+                chunks.append(f"### URL: {url}\n{text[:6000]}")
+                labels.append(label)
+            else:
+                fail_labels.append(label or "empty")
+            if sum(len(c) for c in chunks) > 8000:
+                break
+        if sum(len(c) for c in chunks) > 2500:
+            # Good enough from this host — skip alternate host
+            break
+
+    if not chunks:
+        return (
+            "",
+            "official_empty:" + "|".join(fail_labels[:6] or ["none"]),
+            urls_tried,
+        )
+    return "\n\n".join(chunks), "official:" + ",".join(dict.fromkeys(labels)), urls_tried
+
+
+# ── Structure (offline LLM only) ──────────────────────────────
+
+
+def _flatten_base_profile(base_profile: dict[str, Any] | None) -> str:
+    """Serialize previous confirmed profile for incremental research."""
+    if not base_profile or not isinstance(base_profile, dict):
+        return ""
+
+    def _v(key: str) -> str:
+        slot = base_profile.get(key)
+        if isinstance(slot, dict):
+            val = slot.get("value")
+            if isinstance(val, list):
+                return json.dumps(val, ensure_ascii=False)[:2000]
+            return str(val or "")[:1500]
+        return str(slot or "")[:1500]
+
+    comps = base_profile.get("competitors_draft")
+    comps_v = comps.get("value") if isinstance(comps, dict) else comps
+    return (
+        f"one_liner: {_v('one_liner')}\n"
+        f"differentiators: {_v('differentiators')}\n"
+        f"desired_scenarios: {_v('desired_scenarios')}\n"
+        f"competitors_draft: {json.dumps(comps_v or [], ensure_ascii=False)[:2000]}\n"
     )
 
 
-# ── Structure (profile + queries JSON) ────────────────────────
-
-
-def _structure_prompt(name: str, domain: str, research_text: str) -> str:
-    ctx = research_text.strip()
-    if not ctx:
-        raise RuntimeError("Cannot structure research: empty research_text")
-    return f"""You are a GEO analyst. Based on the following research about {name} ({domain}),
-do two things:
-
-RESEARCH NOTES:
+def _structure_prompt(
+    name: str,
+    domain: str,
+    *,
+    external_text: str,
+    official_text: str,
+    base_profile: dict[str, Any] | None = None,
+    user_materials: str | None = None,
+) -> str:
+    base_block = _flatten_base_profile(base_profile)
+    prev = ""
+    if base_block.strip():
+        prev = f"""
+PREVIOUS CONFIRMED BRIEF (baseline — improve/update; do not discard solid facts
+unless new evidence clearly contradicts them; merge new competitors and differentiators):
 ---
-{ctx[:6000]}
+{base_block[:4000]}
+---
+"""
+    mats = (user_materials or "").strip()
+    mats_block = ""
+    if mats:
+        mats_block = f"""
+USER-PROVIDED MATERIALS (trusted first-party docs the customer uploaded; prefer these
+for product facts, buyers, and differentiators when they conflict with web noise):
+---
+{mats[:12000]}
+---
+"""
+    return f"""You are a GEO analyst. Build a company BACKGROUND BRIEF for {name} ({domain}).
+COMPANY PERSPECTIVE only — who they are and what they want to own. English only.
+Do NOT invent buyer search queries. Do NOT invent buyer personas as separate fields.
+Do NOT list marketing fluff without basis.
+{prev}{mats_block}
+EXTERNAL / PUBLIC VIEW (how buyers and the web describe them — supplementary only):
+---
+{(external_text or "")[:5500]}
 ---
 
-FIRST, write a concise business_profile object (use this exact key name):
+OFFICIAL SITE VIEW (what the company says about itself — PRIMARY for desired_scenarios):
+---
+{(official_text or "")[:5500]}
+---
+
+Return ONLY valid JSON with this exact shape:
 {{
-  "one_liner": "one English sentence, no marketing fluff",
-  "core_business_en": "one sentence, no marketing fluff",
-  "core_business_zh": "一句话中文,不要营销语言",
-  "secondary_en": ["secondary line 1", "secondary line 2"],
-  "secondary_zh": ["次要业务线1", "次要业务线2"],
-  "target_buyer_en": "who they are and what situation they search in",
-  "target_buyer_zh": "他们是什么人、什么场景下搜索",
-  "search_context_en": "example of what a buyer would ask AI",
-  "search_context_zh": "买家会向AI问什么的例子",
-  "competitors": ["competitor1.com", "competitor2.com"]
-}}
-
-SECOND, generate exactly 12 search queries that real buyers would type into
-ChatGPT or Perplexity.
-
-RULES (any violation = invalid):
-- NO brand names of ANY kind (not {name}, not competitors)
-- NOT company marketing language
-- NOT broad generic category words alone
-- YES: buyer language, specific use scenario, verb-driven
-- At least 6 "purchase" intent; rest "service"
-- English only for "text"
-- NO location-specific terms ("near me", city names)
-
-Return ONLY valid JSON:
-{{
-  "business_profile": {{ ... }},
-  "queries": [
-    {{"text": "query 1", "category": "purchase", "zh": "中文1"}},
-    {{"text": "query 2", "category": "service", "zh": "中文2"}}
+  "one_liner": "one English sentence positioning",
+  "differentiators": ["evidence-backed differentiator 1", "differentiator 2"],
+  "desired_scenarios": [
+    "scenario the company wants to own in customer minds (1–2 sentences) — cite page type",
+    "..."
+  ],
+  "competitors_draft": [
+    {{"name": "Competitor Brand", "reason": "why a buyer would compare them", "domain": "optional.com or null"}}
   ]
 }}
+
+Rules:
+- differentiators: must be grounded in the notes; if weak evidence, keep short and conservative.
+  Place right after one_liner — these are outward-facing capability claims.
+- desired_scenarios: extract from the official site and marketing materials which USE / NEED
+  scenarios this company wants its product to occupy in customer minds. 3–6 items, each 1–2
+  sentences. Only write scenes the company itself actively promotes — do NOT speculate how
+  buyers actually think (that is a later Keywords step). Note the main basis for each item
+  (e.g. homepage, product page, solutions page, external press). External coverage may
+  supplement but official/marketing text is primary.
+- competitors_draft: brands buyers really put on the same shortlist (draft only, not verified).
+- If official and external disagree, prefer wording that flags uncertainty in the text itself.
+- If a previous confirmed brief is provided, refine and extend; preserve solid facts unless contradicted.
+- If USER-PROVIDED MATERIALS are present, treat them as high-trust internal context (still English output).
+- Do NOT output buyer_profile or decision_path — those fields are retired.
 """
 
 
-def _parse_structure(raw: str) -> dict[str, Any] | None:
+def _annotate_profile(
+    raw: dict[str, Any],
+    *,
+    domain: str,
+    has_external: bool,
+    has_official: bool,
+    has_user_materials: bool = False,
+) -> dict[str, Any]:
+    """Wrap values with source + confidence metadata."""
+    if has_external and has_official:
+        default_source = "mixed"
+        default_conf = "verified"
+    elif has_user_materials and (has_external or has_official):
+        default_source = "mixed"
+        default_conf = "verified"
+    elif has_user_materials:
+        default_source = "user_materials"
+        default_conf = "user_provided"
+    elif has_external:
+        default_source = "external"
+        default_conf = "uncertain"
+    elif has_official:
+        default_source = "official"
+        default_conf = "uncertain"
+    else:
+        default_source = "ai_inferred"
+        default_conf = "unverified"
+
+    # Single-source overall → mark uncertain even if we called it verified path
+    if has_external and has_official:
+        conf = "verified"
+    elif has_user_materials and (has_external or has_official):
+        conf = "verified"
+    elif has_user_materials:
+        conf = "user_provided"
+    elif has_external or has_official:
+        conf = "uncertain"
+    else:
+        conf = "unverified"
+
+    comps_in = raw.get("competitors_draft") or raw.get("competitors") or []
+    comps_out: list[dict[str, Any]] = []
+    if isinstance(comps_in, list):
+        for c in comps_in:
+            if isinstance(c, str) and c.strip():
+                comps_out.append(
+                    {
+                        "name": c.strip(),
+                        "reason": "mentioned as peer brand",
+                        "domain": None,
+                        "source": default_source,
+                        "excluded": False,
+                    }
+                )
+            elif isinstance(c, dict) and (c.get("name") or c.get("domain")):
+                comps_out.append(
+                    {
+                        "name": str(c.get("name") or c.get("domain") or "").strip(),
+                        "reason": str(c.get("reason") or "buyer comparison candidate").strip(),
+                        "domain": (str(c["domain"]).strip() if c.get("domain") else None),
+                        "source": str(c.get("source") or default_source),
+                        "excluded": bool(c.get("excluded") or False),
+                    }
+                )
+
+    diffs = raw.get("differentiators") or []
+    if not isinstance(diffs, list):
+        diffs = [str(diffs)] if diffs else []
+    diffs = [str(x).strip() for x in diffs if str(x).strip()]
+
+    one = raw.get("one_liner") or raw.get("core_business_en") or ""
+    desired_raw = raw.get("desired_scenarios") or []
+    desired_list: list[str] = []
+    if isinstance(desired_raw, list):
+        desired_list = [str(x).strip() for x in desired_raw if str(x).strip()]
+    elif isinstance(desired_raw, str) and desired_raw.strip():
+        parts = [p.strip() for p in re.split(r"\n\s*\n+", desired_raw.strip()) if p.strip()]
+        desired_list = parts if len(parts) > 1 else [desired_raw.strip()]
+
+    # Prefer official when both present for company-owned scenarios
+    desired_source = default_source
+    desired_conf = conf
+    if has_official:
+        desired_source = "mixed" if has_external else "official"
+        desired_conf = conf
+
+    profile = {
+        "domain_confirmed": domain,
+        "one_liner": _field(str(one).strip(), source=default_source, confidence=conf),
+        "differentiators": _field(diffs, source=default_source, confidence=conf),
+        "desired_scenarios": _field(
+            desired_list, source=desired_source, confidence=desired_conf
+        ),
+        "competitors_draft": _field(
+            comps_out,
+            source=default_source,
+            confidence="uncertain",  # always draft until Report verify
+        ),
+    }
+    # Only show a soft note when one side is truly missing (not for normal mixed runs)
+    if not has_external and has_official:
+        profile["coverage_note"] = (
+            "Mostly from the company website; little public third-party coverage found."
+        )
+    elif not has_official and has_external:
+        profile["coverage_note"] = (
+            "Mostly from public/web search — official site returned little usable text "
+            "(blocked, JS-only page, or crawl error). Re-run research after crawl is fixed."
+        )
+    return profile
+
+
+def _parse_structure_raw(raw: str) -> dict[str, Any] | None:
     try:
         data = json.loads(_clean_json_text(raw))
     except (json.JSONDecodeError, TypeError, ValueError):
         return None
     if not isinstance(data, dict):
         return None
-    profile = data.get("business_profile") or data.get("business_summary")
-    queries = data.get("queries")
-    if not isinstance(profile, dict) or not isinstance(queries, list) or not queries:
+    if not (
+        data.get("one_liner")
+        or data.get("desired_scenarios")
+        or data.get("differentiators")
+        or data.get("buyer_profile")  # legacy parse tolerance
+    ):
         return None
     return data
 
 
 def _structure_via_gemini(
-    name: str, domain: str, research_text: str
+    name: str,
+    domain: str,
+    external_text: str,
+    official_text: str,
+    base_profile: dict[str, Any] | None = None,
+    user_materials: str | None = None,
 ) -> tuple[dict[str, Any] | None, float, str]:
-    """① Gemini 直连. Returns (data|None, cost, error)."""
     api_key = os.environ.get("GOOGLE_API_KEY", "").strip()
     if not api_key:
         return None, 0.0, "GOOGLE_API_KEY not set"
-    prompt = _structure_prompt(name, domain, research_text)
+    prompt = _structure_prompt(
+        name,
+        domain,
+        external_text=external_text,
+        official_text=official_text,
+        base_profile=base_profile,
+        user_materials=user_materials,
+    )
     url = (
         f"https://generativelanguage.googleapis.com/v1beta/models/"
         f"{GEMINI_PRO}:generateContent?key={api_key}"
@@ -366,6 +1075,7 @@ def _structure_via_gemini(
             headers={"Content-Type": "application/json"},
             json={
                 "contents": [{"parts": [{"text": prompt}]}],
+                # NO google_search tool — structure is offline
                 "generationConfig": {"maxOutputTokens": 4000, "temperature": 0.3},
             },
             timeout=120,
@@ -375,7 +1085,7 @@ def _structure_via_gemini(
         data = gr.json()
         parts = data["candidates"][0]["content"]["parts"]
         raw = "".join(p.get("text", "") for p in parts)
-        parsed = _parse_structure(raw)
+        parsed = _parse_structure_raw(raw)
         if not parsed:
             return None, 0.0, "gemini unparseable structure JSON"
         cost = _gemini_usage_usd(data.get("usageMetadata") or {})
@@ -384,124 +1094,193 @@ def _structure_via_gemini(
         return None, 0.0, f"gemini_err:{type(e).__name__}: {e}"
 
 
-def _structure_via_openrouter_gemini(
-    name: str, domain: str, research_text: str
+def _structure_via_openrouter(
+    name: str,
+    domain: str,
+    external_text: str,
+    official_text: str,
+    models: list[str],
+    base_profile: dict[str, Any] | None = None,
+    user_materials: str | None = None,
 ) -> tuple[dict[str, Any] | None, float, str]:
-    """② OpenRouter Gemini only (notes already from web; web plugin optional)."""
-    prompt = _structure_prompt(name, domain, research_text)
+    prompt = _structure_prompt(
+        name,
+        domain,
+        external_text=external_text,
+        official_text=official_text,
+        base_profile=base_profile,
+        user_materials=user_materials,
+    )
     content, cost, used, err = _openrouter_chat(
-        models=[_or_gemini_model()],
+        models=models,
         prompt=prompt,
-        with_web=False,
+        with_web=False,  # iron rule: no search during structure
         max_tokens=4000,
     )
     if err:
         return None, 0.0, err
-    parsed = _parse_structure(content)
+    parsed = _parse_structure_raw(content)
     if not parsed:
-        return None, cost, f"openrouter_gemini unparseable ({used})"
+        return None, cost, f"openrouter unparseable ({used})"
     return parsed, cost, ""
 
 
-def _structure_via_openrouter_online(
-    name: str, domain: str, research_text: str
-) -> tuple[dict[str, Any] | None, float, str]:
-    """③ OpenRouter other models that can web-search (if notes thin / need refresh)."""
-    prompt = _structure_prompt(name, domain, research_text)
-    content, cost, used, err = _openrouter_chat(
-        models=_or_online_other_models(),
-        prompt=prompt,
-        with_web=True,  # user rule: 其它模型也要能联网
-        max_tokens=4000,
-    )
-    if err:
-        return None, 0.0, err
-    parsed = _parse_structure(content)
-    if not parsed:
-        return None, cost, f"openrouter_online unparseable ({used})"
-    return parsed, cost, ""
-
-
-def _structure_company(
-    name: str, domain: str, research_text: str
+def structure_company(
+    name: str,
+    domain: str,
+    *,
+    external_text: str,
+    official_text: str,
+    base_profile: dict[str, Any] | None = None,
+    user_materials: str | None = None,
 ) -> tuple[dict[str, Any], str, float]:
     """
-    Structure channel order:
-      ① Gemini 直连 → ② OpenRouter Gemini → ③ OpenRouter 可联网其它 → raise
-    No domain-template fallback.
+    Offline structure only:
+      ① Gemini direct → ② OpenRouter Gemini → ③ OpenRouter other (no web)
     """
     errors: list[str] = []
-    for label, fn in (
-        ("gemini_direct", _structure_via_gemini),
-        ("openrouter_gemini", _structure_via_openrouter_gemini),
-        ("openrouter_online", _structure_via_openrouter_online),
-    ):
-        structured, cost, err = fn(name, domain, research_text)
-        if structured:
-            return structured, label, float(cost or 0.0)
+    steps: list[tuple[str, Any]] = [
+        (
+            "gemini_direct",
+            lambda: _structure_via_gemini(
+                name,
+                domain,
+                external_text,
+                official_text,
+                base_profile,
+                user_materials,
+            ),
+        ),
+        (
+            "openrouter_gemini",
+            lambda: _structure_via_openrouter(
+                name,
+                domain,
+                external_text,
+                official_text,
+                [_or_gemini_model()],
+                base_profile,
+                user_materials,
+            ),
+        ),
+        (
+            "openrouter_other",
+            lambda: _structure_via_openrouter(
+                name,
+                domain,
+                external_text,
+                official_text,
+                _or_offline_other_models(),
+                base_profile,
+                user_materials,
+            ),
+        ),
+    ]
+    for label, fn in steps:
+        raw, cost, err = fn()
+        if raw:
+            has_mats = bool((user_materials or "").strip())
+            profile = _annotate_profile(
+                raw,
+                domain=domain,
+                has_external=bool((external_text or "").strip()),
+                has_official=bool((official_text or "").strip()),
+                has_user_materials=has_mats,
+            )
+            if has_mats:
+                profile["has_user_materials"] = True
+            return profile, label, float(cost or 0.0)
         errors.append(f"{label}: {err or 'failed'}")
-    raise RuntimeError(
-        "Research structure failed on all channels: " + "; ".join(errors)
-    )
+    raise RuntimeError("Research structure failed: " + "; ".join(errors))
 
 
-def research_company(name: str, domain: str) -> dict[str, Any]:
+def research_company(
+    name: str,
+    domain: str,
+    *,
+    base_profile: dict[str, Any] | None = None,
+    user_materials: str | None = None,
+) -> dict[str, Any]:
     """
-    Shared research entrypoint.
+    Research v2 entrypoint.
+
+    base_profile: optional previous *confirmed* profile to refine into next version.
+    user_materials: optional Markdown from customer uploads (high-trust context).
 
     Returns:
-      profile, queries, research_text, source, competitors, web_source, api_cost_usd
-
-    Raises RuntimeError if web or structure cannot be completed with real LLMs.
+      profile: annotated field map (see design)
+      research_text: combined notes for display/debug
+      sources: {external, official, external_source, official_source}
+      source: pipeline label
+      web_source: external channel
+      official_source: scrape channel
+      competitors: convenience list from competitors_draft values
+      api_cost_usd: measured USD
+      queries: always [] (Keywords owns generation)
     """
-    research_text, web_src, web_cost = _fetch_web_summary(name, domain)
-    api_cost = float(web_cost or 0.0)
+    # Ensure Scrapling/curl_cffi CA path is safe before any network (esp. Windows)
+    _ensure_ssl_env()
 
-    structured, struct_src, struct_cost = _structure_company(name, domain, research_text)
-    api_cost += float(struct_cost or 0.0)
-    src = f"web:{web_src}|struct:{struct_src}"
+    domain = (domain or "").strip()
+    # normalize lightly
+    domain = domain.removeprefix("https://").removeprefix("http://").split("/")[0]
 
-    profile = structured.get("business_profile") or structured.get("business_summary") or {}
-    if not isinstance(profile, dict):
-        profile = {}
-    if not profile.get("one_liner") and profile.get("core_business_en"):
-        profile["one_liner"] = profile["core_business_en"]
+    external_text, ext_src, ext_cost = fetch_external_summary(name, domain)
+    official_text, off_src, urls = fetch_official_site(domain)
+    mats = (user_materials or "").strip()
 
-    queries = structured.get("queries") or []
-    if not isinstance(queries, list):
-        queries = []
-    norm: list[dict[str, str]] = []
-    for q in queries:
-        if isinstance(q, str) and len(q.strip()) >= 4:
-            norm.append({"text": q.strip(), "category": "purchase", "zh": ""})
-        elif isinstance(q, dict) and q.get("text"):
-            norm.append(
-                {
-                    "text": str(q["text"]).strip(),
-                    "category": str(q.get("category") or "purchase"),
-                    "zh": str(q.get("zh") or ""),
-                }
-            )
-
-    if not norm:
+    if (
+        not (external_text or "").strip()
+        and not (official_text or "").strip()
+        and not mats
+    ):
         raise RuntimeError(
-            f"Research structure returned no valid queries (source={src})"
+            f"Research found no external or official content for {name} ({domain})"
         )
 
-    competitors = (
-        profile.get("competitors") if isinstance(profile.get("competitors"), list) else []
+    profile, struct_src, struct_cost = structure_company(
+        name,
+        domain,
+        external_text=external_text,
+        official_text=official_text,
+        base_profile=base_profile,
+        user_materials=mats or None,
     )
+    api_cost = float(ext_cost or 0.0) + float(struct_cost or 0.0)
+
+    research_text = (
+        "## External view\n"
+        + (external_text or "(none)")
+        + "\n\n## Official site\n"
+        + (official_text or "(none)")
+    )
+    if mats:
+        research_text += "\n\n## User materials\n" + mats[:8000]
+
+    comps_field = profile.get("competitors_draft") or {}
+    comps_val = comps_field.get("value") if isinstance(comps_field, dict) else []
+    competitors = comps_val if isinstance(comps_val, list) else []
 
     return {
         "profile": profile,
-        "queries": norm,
+        "queries": [],  # Keywords stage owns generation
         "research_text": research_text,
-        "source": src,
+        "source": f"ext:{ext_src}|official:{off_src}|struct:{struct_src}"
+        + ("|user_materials" if mats else ""),
+        "web_source": ext_src,
+        "official_source": off_src,
+        "official_urls": urls,
+        "sources": {
+            "external_text": external_text,
+            "official_text": official_text,
+            "external_source": ext_src,
+            "official_source": off_src,
+            "user_materials_chars": len(mats),
+        },
         "competitors": competitors,
-        "web_source": web_src,
         "api_cost_usd": round(max(0.0, api_cost), 6),
+        "confirmation_status": "draft",
     }
 
 
-# Alias used by some call sites
 run_research = research_company

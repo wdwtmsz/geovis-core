@@ -2,7 +2,7 @@ from .scan import scan_one
 from .result import ScanResult
 from .verify import verify_competitors
 from .utils import normalize_domain
-from .research import research_company, run_research
+from .research import research_company, run_research, suggest_official_domains
 
 __all__ = [
     "scan_one",
@@ -11,4 +11,5 @@ __all__ = [
     "normalize_domain",
     "research_company",
     "run_research",
+    "suggest_official_domains",
 ]
