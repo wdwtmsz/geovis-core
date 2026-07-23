@@ -966,19 +966,30 @@ def _annotate_profile(
                     {
                         "name": c.strip(),
                         "reason": "mentioned as peer brand",
-                        "domain": None,
+                        "domain": "",
                         "source": default_source,
+                        "item_source": "ai",
+                        "included": True,
                         "excluded": False,
                     }
                 )
             elif isinstance(c, dict) and (c.get("name") or c.get("domain")):
+                if "included" in c:
+                    included = bool(c.get("included"))
+                else:
+                    included = not bool(c.get("excluded"))
+                domain_raw = str(c.get("domain") or "").strip()
                 comps_out.append(
                     {
                         "name": str(c.get("name") or c.get("domain") or "").strip(),
-                        "reason": str(c.get("reason") or "buyer comparison candidate").strip(),
-                        "domain": (str(c["domain"]).strip() if c.get("domain") else None),
+                        "reason": str(
+                            c.get("reason") or "buyer comparison candidate"
+                        ).strip(),
+                        "domain": domain_raw or "",
                         "source": str(c.get("source") or default_source),
-                        "excluded": bool(c.get("excluded") or False),
+                        "item_source": str(c.get("item_source") or "ai"),
+                        "included": included,
+                        "excluded": not included,
                     }
                 )
 
