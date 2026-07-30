@@ -23,3 +23,8 @@ Thumbs.db
 # Output files
 *.txt
 !requirements*.txt
+
+# Local temp / editor duplicates (never commit)
+*副本*
+* copy.*
+*-copy.py
