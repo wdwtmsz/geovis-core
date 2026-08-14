@@ -3,9 +3,10 @@ Grok（xAI）适配器，直连调用（无需 OpenRouter）。
 
 结论来自 KNOWN_TRAPS.md，改动前先看那份文件是否有更新：
 - 直连 api.x.ai，走 /v1/responses 端点，能直接刷卡。
-- 免费版界面看不出具体模型版本（跟 Perplexity 一样不透明），也没找到
-  DeepSearch 之类的手动开关。模型暂用 grok-4.3（当前在售最便宜的版本，
-  2026年5月那批老模型退休后都重定向到这个价位），不是确认的免费版对应关系。
+- 消费端档是 Fast / Expert / Heavy，不是 4.5 vs 4.6。API 用同一个
+  grok-4.6，靠 reasoning.effort 近似：Fast=low，Expert=high（xhigh 可选）。
+  官方不传 effort 时默认 high，所以要模拟 Fast 必须显式传 low。
+  Heavy 是多代理（grok-4.20-multi-agent），本适配器不做。
 - 旧版 search_parameters 写法已经不再使用，统一用 tools:
   [{"type": "web_search"}]。
 - tool_choice 不支持——实测返回 "data did not match any variant of
@@ -25,8 +26,11 @@ import os
 
 import requests
 
-MODEL = "grok-4.3"
+MODEL = "grok-4.6"
 URL = "https://api.x.ai/v1/responses"
+_ALLOWED_EFFORT = frozenset({"low", "medium", "high", "xhigh"})
+# Fast ≈ low. Official default is high if omitted — never rely on omit-for-Fast.
+DEFAULT_REASONING_EFFORT = "low"
 
 
 def call(
@@ -34,17 +38,22 @@ def call(
     force_search: bool = False,
     model: str | None = None,
     max_tool_calls: int | None = None,
+    reasoning_effort: str | None = None,
 ) -> dict:
     # force_search 在这里没有意义——Grok 不支持 tool_choice 精细控制，
     # 接受这个参数只是为了跟其他适配器保持统一接口。
     _ = max_tool_calls
     key = os.environ["XAI_API_KEY"]
     used_model = (model or MODEL).strip() or MODEL
+    effort = (reasoning_effort or DEFAULT_REASONING_EFFORT).strip().lower()
+    if effort not in _ALLOWED_EFFORT:
+        raise ValueError(f"invalid grok reasoning_effort={effort!r}")
 
     payload = {
         "model": used_model,
         "input": [{"role": "user", "content": query}],
         "tools": [{"type": "web_search"}],
+        "reasoning": {"effort": effort},
     }
 
     r = requests.post(
@@ -89,6 +98,6 @@ def call(
         "sources": sources,
         "raw_answer": raw_answer,
         "cost": cost,
-        "engine_model": used_model,
-        "usage": usage,
+        "engine_model": f"{used_model}+{effort}",
+        "usage": {**usage, "reasoning_effort": effort},
     }

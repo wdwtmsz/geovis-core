@@ -351,7 +351,7 @@ PetSmart 6 道题，**6/6 判断正确**。
 
 ## Grok（xAI，直连）
 
-**当前使用模型**：`grok-4.3`。
+**当前使用模型**：`grok-4.6` + `reasoning.effort`（Fast=`low`，Expert=`high`）。不传 effort 时官方默认 `high`，模拟免费 Fast 必须显式传 `low`。
 
 **四段验证结论（2026-07-13 实测）**：
 

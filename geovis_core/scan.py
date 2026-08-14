@@ -43,6 +43,7 @@ def scan_one(
     backoff_seconds: int = 20,
     model: str | None = None,
     max_tool_calls: int | None = None,
+    reasoning_effort: str | None = None,
 ) -> ScanResult:
     """
     force_search 只对 chatgpt/claude 有意义——这两家消费端界面都有真实的手动
@@ -63,6 +64,8 @@ def scan_one(
                 kwargs["model"] = model
             if max_tool_calls is not None:
                 kwargs["max_tool_calls"] = max_tool_calls
+            if engine == "grok" and reasoning_effort:
+                kwargs["reasoning_effort"] = reasoning_effort
             raw = adapter.call(query, **kwargs)
             break
         except NotImplementedError:
