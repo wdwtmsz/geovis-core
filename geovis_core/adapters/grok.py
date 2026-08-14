@@ -40,8 +40,8 @@ def call(
     max_tool_calls: int | None = None,
     reasoning_effort: str | None = None,
 ) -> dict:
-    # force_search 在这里没有意义——Grok 不支持 tool_choice 精细控制，
-    # 接受这个参数只是为了跟其他适配器保持统一接口。
+    # force_search / max_tool_calls：2026-08-14 实测 Responses 顶层
+    # max_tool_calls=4 时 web_search_calls 仍是 6–11，旋钮对原生 web_search 无效。
     _ = max_tool_calls
     key = os.environ["XAI_API_KEY"]
     used_model = (model or MODEL).strip() or MODEL
