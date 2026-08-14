@@ -29,13 +29,20 @@ MODEL = "grok-4.3"
 URL = "https://api.x.ai/v1/responses"
 
 
-def call(query: str, force_search: bool = False) -> dict:
+def call(
+    query: str,
+    force_search: bool = False,
+    model: str | None = None,
+    max_tool_calls: int | None = None,
+) -> dict:
     # force_search 在这里没有意义——Grok 不支持 tool_choice 精细控制，
     # 接受这个参数只是为了跟其他适配器保持统一接口。
+    _ = max_tool_calls
     key = os.environ["XAI_API_KEY"]
+    used_model = (model or MODEL).strip() or MODEL
 
     payload = {
-        "model": MODEL,
+        "model": used_model,
         "input": [{"role": "user", "content": query}],
         "tools": [{"type": "web_search"}],
     }
@@ -82,5 +89,6 @@ def call(query: str, force_search: bool = False) -> dict:
         "sources": sources,
         "raw_answer": raw_answer,
         "cost": cost,
-        "engine_model": MODEL,
+        "engine_model": used_model,
+        "usage": usage,
     }

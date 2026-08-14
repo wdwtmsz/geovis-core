@@ -22,3 +22,5 @@ class ScanResult:
     competitors_verified: list[str] = field(default_factory=list)  # 未核实的竞品不放进来
     cost: float = 0.0
     raw_answer: str = ""  # 原始回答全文，留着复查
+    # Provider usage snapshot (tokens + raw usage JSON) for cost diagnostics
+    usage: dict | None = None
