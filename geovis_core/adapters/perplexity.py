@@ -21,15 +21,22 @@ import requests
 MODEL = "sonar"
 
 
-def call(query: str, force_search: bool = False) -> dict:
+def call(
+    query: str,
+    force_search: bool = False,
+    model: str | None = None,
+    max_tool_calls: int | None = None,
+) -> dict:
     # force_search 在这里没有意义——Perplexity 消费端界面没有关闭搜索的选项，
     # 真实用户永远在"搜索"状态。接受这个参数只是为了跟其他适配器保持统一接口。
+    _ = max_tool_calls
     key = os.environ["PERPLEXITY_API_KEY"]
+    used_model = (model or MODEL).strip() or MODEL
 
     r = requests.post(
         "https://api.perplexity.ai/chat/completions",
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
-        json={"model": MODEL, "messages": [{"role": "user", "content": query}]},
+        json={"model": used_model, "messages": [{"role": "user", "content": query}]},
     )
     r.raise_for_status()
     data = r.json()
@@ -71,5 +78,6 @@ def call(query: str, force_search: bool = False) -> dict:
         "sources": sources,
         "raw_answer": data["choices"][0]["message"]["content"],
         "cost": max(0.0, cost),
-        "engine_model": MODEL,
+        "engine_model": used_model,
+        "usage": usage if isinstance(usage, dict) else {"cost": raw_cost},
     }

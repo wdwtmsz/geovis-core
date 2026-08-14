@@ -41,6 +41,9 @@ def scan_one(
     force_search: bool = False,
     max_retries: int = 3,
     backoff_seconds: int = 20,
+    model: str | None = None,
+    max_tool_calls: int | None = None,
+    reasoning_effort: str | None = None,
 ) -> ScanResult:
     """
     force_search 只对 chatgpt/claude 有意义——这两家消费端界面都有真实的手动
@@ -56,7 +59,14 @@ def scan_one(
 
     for attempt in range(max_retries):
         try:
-            raw = adapter.call(query, force_search=force_search)
+            kwargs: dict = {"force_search": force_search}
+            if model:
+                kwargs["model"] = model
+            if max_tool_calls is not None:
+                kwargs["max_tool_calls"] = max_tool_calls
+            if engine == "grok" and reasoning_effort:
+                kwargs["reasoning_effort"] = reasoning_effort
+            raw = adapter.call(query, **kwargs)
             break
         except NotImplementedError:
             raise  # 占位就是占位，重试没有意义，立刻报出去
@@ -82,6 +92,7 @@ def scan_one(
         sources=raw["sources"],
         cost=raw.get("cost", 0.0),
         raw_answer=raw["raw_answer"],
+        usage=raw.get("usage"),
     )
 
 

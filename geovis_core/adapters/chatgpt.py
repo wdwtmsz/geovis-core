@@ -14,6 +14,9 @@ ChatGPT 适配器，经 OpenRouter 调用 OpenAI 官方 API。
 - search_verified 判断依据：annotations 数组是否存在且包含 url_citation 类型条目。
 - cost 字段直接读取 OpenRouter 返回的 usage.cost——这是 OpenRouter 给出的
   真实美元花费，不需要自己按 token 数估算。
+- max_tool_calls 默认 4：对齐「正常人问一轮」的天花板，不是旧 gpt-5.5
+  降本实验的结论外推。Luna 实测自然 1–3 轮，很少顶到 4；Sol 肥尾能到 5，
+  帽 4 只削尾巴（约 −14%），不把典型题砍浅。CHATGPT_MAX_TOOL_CALLS=0 关闭。
 """
 
 import os
@@ -22,17 +25,43 @@ import requests
 
 MODEL = "openai/gpt-5.5"
 URL = "https://openrouter.ai/api/v1/chat/completions"
+# Consumer-like ceiling for Luna/Sol (typical 1–3). Not the old gpt-5.5 9→4 hack.
+DEFAULT_MAX_TOOL_CALLS = 4
 
 
-def call(query: str, force_search: bool = False) -> dict:
+def _max_tool_calls() -> int | None:
+    """Return positive int for payload, or None to omit (unlimited / rollback)."""
+    raw = os.environ.get("CHATGPT_MAX_TOOL_CALLS", str(DEFAULT_MAX_TOOL_CALLS)).strip()
+    if not raw:
+        return None
+    try:
+        n = int(raw)
+    except ValueError:
+        return DEFAULT_MAX_TOOL_CALLS
+    if n <= 0:
+        return None
+    return n
+
+
+def call(
+    query: str,
+    force_search: bool = False,
+    model: str | None = None,
+    max_tool_calls: int | None = None,
+) -> dict:
     key = os.environ["OPENROUTER_API_KEY"]
+    used_model = (model or MODEL).strip() or MODEL
 
-    payload = {
-        "model": MODEL,
+    payload: dict = {
+        "model": used_model,
         "tools": [{"type": "web_search"}],
         "tool_choice": {"type": "web_search"} if force_search else "auto",
         "messages": [{"role": "user", "content": query}],
     }
+    cap = max_tool_calls if max_tool_calls is not None else _max_tool_calls()
+    if cap is not None:
+        # Top-level OpenAI / OpenRouter field (experiment E-hard verified web_search_requests=4).
+        payload["max_tool_calls"] = cap
 
     r = requests.post(
         URL,
@@ -63,5 +92,6 @@ def call(query: str, force_search: bool = False) -> dict:
         "sources": sources,
         "raw_answer": msg.get("content", ""),
         "cost": cost,
-        "engine_model": MODEL,
+        "engine_model": used_model,
+        "usage": usage,
     }
