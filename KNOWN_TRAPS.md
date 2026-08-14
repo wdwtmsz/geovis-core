@@ -339,10 +339,9 @@ PetSmart 6 道题，**6/6 判断正确**。
 因为 plugins 是**二元开关**（有或没有），不像 ChatGPT 的 `tool_choice` 能在 auto/force 之间
 切两态，所以 `claude.py` **只做一种生产状态**：
 
-- 固定使用 `plugins: [{id: "web", engine: "native"}]`
+- 固定使用 `plugins: [{id: "web", engine: "native"}]`，默认 `max_uses=4`（防跑飞；典型题 0–2 碰不到）
 - `search_verified` 判断依据：annotations 中是否存在 `url_citation` 类型条目
-- 不做 `force_search` 参数、不做三态分支——跟 Gemini/Perplexity 同级，不像 `chatgpt.py`
-  那样需要切两态
+- 不做 `force_search` 三态。不要把默认 max_uses 设成 1（会砍对比题）
 
 > 这条是 2026-07-13 两轮验证（v1 路径二全挂 + v2 确认 plugins 唯一通路）的结论，
 > 写 `claude.py` 时对照检查，不要照搬 `chatgpt.py` 的 tools/tool_choice 模式。

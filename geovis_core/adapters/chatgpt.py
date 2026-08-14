@@ -14,9 +14,9 @@ ChatGPT 适配器，经 OpenRouter 调用 OpenAI 官方 API。
 - search_verified 判断依据：annotations 数组是否存在且包含 url_citation 类型条目。
 - cost 字段直接读取 OpenRouter 返回的 usage.cost——这是 OpenRouter 给出的
   真实美元花费，不需要自己按 token 数估算。
-- max_tool_calls：硬限 web_search 轮次，压高检索题 prompt 膨胀成本。
-  实验 E final（Q40）：4 轮 vs 基线 9 轮，API 约 −52%，品牌 jaccard 0.667。
-  默认 4；环境变量 CHATGPT_MAX_TOOL_CALLS 可调；设 0/空 = 不传（回滚无限轮）。
+- max_tool_calls 默认 4：对齐「正常人问一轮」的天花板，不是旧 gpt-5.5
+  降本实验的结论外推。Luna 实测自然 1–3 轮，很少顶到 4；Sol 肥尾能到 5，
+  帽 4 只削尾巴（约 −14%），不把典型题砍浅。CHATGPT_MAX_TOOL_CALLS=0 关闭。
 """
 
 import os
@@ -25,7 +25,7 @@ import requests
 
 MODEL = "openai/gpt-5.5"
 URL = "https://openrouter.ai/api/v1/chat/completions"
-# Production default after cost experiment E final (docs/cost-exp-e-final-chatgpt-max-tool-calls.md).
+# Consumer-like ceiling for Luna/Sol (typical 1–3). Not the old gpt-5.5 9→4 hack.
 DEFAULT_MAX_TOOL_CALLS = 4
 
 
