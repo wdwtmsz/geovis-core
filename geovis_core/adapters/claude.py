@@ -76,7 +76,7 @@ def call(
     data = r.json()
 
     if "error" in data:
-        raise RuntimeError(f"OpenRouter 返回错误: {data['error']}")
+        raise RuntimeError(f"OpenRouter returned an error: {data['error']}")
 
     msg = data["choices"][0]["message"]
     annotations = msg.get("annotations") or []
