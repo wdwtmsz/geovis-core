@@ -51,7 +51,7 @@ def scan_one(
     Gemini、Perplexity 没有对应的真实开关，适配器会直接忽略这个参数。
     """
     if engine not in _ADAPTERS:
-        raise ValueError(f"未知引擎: {engine}，可选: {list(_ADAPTERS.keys())}")
+        raise ValueError(f"unknown engine: {engine}; expected one of {list(_ADAPTERS.keys())}")
 
     adapter = _ADAPTERS[engine]
     last_error = None
@@ -77,7 +77,7 @@ def scan_one(
             time.sleep(backoff_seconds * (attempt + 1))  # 递增等待，不要每次都等一样久
 
     if raw is None:
-        raise RuntimeError(f"{engine} 连续 {max_retries} 次调用失败: {last_error}")
+        raise RuntimeError(f"{engine} failed {max_retries} times in a row: {last_error}")
 
     client_mentioned = _check_mentioned(
         raw["raw_answer"], raw["sources"], client_domain, client_name

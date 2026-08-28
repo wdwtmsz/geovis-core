@@ -132,7 +132,7 @@ def _call_once(prompt: str, key: str) -> tuple[list[dict], float]:
     data = r.json()
 
     if "error" in data:
-        raise RuntimeError(f"Perplexity 返回错误: {data['error']}")
+        raise RuntimeError(f"Perplexity returned an error: {data['error']}")
 
     msg = data["choices"][0]["message"]
     content = msg.get("content", "")
@@ -141,7 +141,7 @@ def _call_once(prompt: str, key: str) -> tuple[list[dict], float]:
     parsed = json.loads(cleaned)  # 解析失败直接抛出去，不吞掉
 
     if not isinstance(parsed, list):
-        raise ValueError("竞品核实返回的不是 JSON 数组")
+        raise ValueError("competitor verification did not return a JSON array")
 
     usage_cost = data.get("usage", {}).get("cost", 0)
     cost = usage_cost.get("total_cost", 0) if isinstance(usage_cost, dict) else usage_cost
@@ -198,6 +198,6 @@ def verify_competitors(
     if parsed:
         search_verified = any(item.get("source_url") for item in parsed)
         if not search_verified:
-            raise RuntimeError("竞品核实疑似未真正执行搜索，结果不可信")
+            raise RuntimeError("competitor verification returned brands without any source URL — search may not have actually run; result discarded")
 
     return parsed, cost
