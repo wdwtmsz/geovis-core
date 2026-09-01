@@ -889,10 +889,10 @@ OFFICIAL SITE VIEW (what the company says about itself — PRIMARY for desired_s
 
 Return ONLY valid JSON with this exact shape:
 {{
-  "one_liner": "one English sentence positioning",
+  "one_liner": "one English sentence: founding purpose / core job customers hire them for",
   "differentiators": ["evidence-backed differentiator 1", "differentiator 2"],
   "desired_scenarios": [
-    "scenario the company wants to own in customer minds (1–2 sentences) — cite page type",
+    "scene the company wants to own (1–2 sentences) — cite page type; coarse first, then finer",
     "..."
   ],
   "competitors_draft": [
@@ -901,14 +901,23 @@ Return ONLY valid JSON with this exact shape:
 }}
 
 Rules:
+- one_liner: lead with the company's founding purpose / primary reason customers come
+  (the core job-to-be-done). Example tone: "Pet retailer where people buy pet food and
+  supplies" — then differentiators can carry finer claims.
 - differentiators: must be grounded in the notes; if weak evidence, keep short and conservative.
   Place right after one_liner — these are outward-facing capability claims.
-- desired_scenarios: extract from the official site and marketing materials which USE / NEED
-  scenarios this company wants its product to occupy in customer minds. 3–6 items, each 1–2
-  sentences. Only write scenes the company itself actively promotes — do NOT speculate how
-  buyers actually think (that is a later Keywords step). Note the main basis for each item
-  (e.g. homepage, product page, solutions page, external press). External coverage may
-  supplement but official/marketing text is primary.
+- desired_scenarios: extract from official site / marketing which USE / NEED scenes THIS
+  COMPANY wants to occupy in customer minds (do NOT invent how buyers actually phrase
+  searches — that is a later Keywords step). 4–8 items, each 1–2 sentences.
+  Ordering + coverage (critical — ADD coarse, KEEP fine):
+  * FIRST list 2–3 COARSE, entry-level scenes tied to founding purpose / core business
+    (e.g. "buy dog/cat food", "find a place for pet supplies", "get pet food delivered") —
+    the surface-level jobs customers hire the company for.
+  * THEN keep / add the finer, more specific scenes the company actively promotes
+    (health angles, specialty lines, services, niche use cases). Do NOT drop or shrink
+    this finer layer — coarse is additive and ordered first, not a replacement.
+  Note the main basis for each item (homepage, product page, solutions page, external
+  press). Official/marketing text is primary; external may supplement.
 - competitors_draft: brands buyers really put on the same shortlist (draft only, not verified).
 - If official and external disagree, prefer wording that flags uncertainty in the text itself.
 - If a previous confirmed brief is provided, refine and extend; preserve solid facts unless contradicted.
